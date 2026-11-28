@@ -216,6 +216,12 @@ body.drag::after{content:'Drop to add images';position:fixed;inset:0;z-index:50;
 .toast{position:fixed;right:max(28px,calc(env(safe-area-inset-right,0px) + 16px));bottom:calc(24px + env(safe-area-inset-bottom,0px));z-index:40;background:var(--ink);color:var(--ground);padding:7px 14px;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.on{opacity:1}
 body.no-dl #expwrap,body.no-dl .tools [data-a=png]{display:none}
+.ready{position:fixed;right:max(28px,calc(env(safe-area-inset-right,0px) + 16px));bottom:calc(24px + env(safe-area-inset-bottom,0px));z-index:60;display:flex;align-items:center;gap:18px;background:var(--ink);color:var(--ground);padding:12px 12px 12px 18px;box-shadow:0 22px 44px -18px rgba(0,0,0,.45)}
+.ready span{display:flex;flex-direction:column;line-height:1.3}
+.ready small{opacity:.6;font-size:11px}
+.ready .dl{background:var(--ground);color:var(--ink);padding:8px 16px;text-decoration:none;cursor:pointer}
+.ready .x{font-size:20px;line-height:1;padding:4px 6px;opacity:.7}
+.ready .x:hover{opacity:1}
 .exp{position:relative}
 .menu{position:absolute;top:calc(100% + 12px);right:0;z-index:40;background:var(--ground);color:var(--ink);padding:16px 18px;display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:250px;box-shadow:0 22px 44px -20px rgba(0,0,0,.4),0 0 0 1px color-mix(in srgb,var(--ink) 8%,transparent)}
 .menu small{color:var(--muted);font-size:11px;white-space:normal;line-height:1.35}
@@ -1092,14 +1098,23 @@ render();
 loadDemo();
 (async () => {
   try { downloads = await window.claude?.use?.('downloads'); } catch { downloads = null; }
-  // on a normal website (outside Claude) save files the ordinary browser way
+  // on a normal website (outside Claude): rendering takes a few seconds, and browsers block downloads
+  // that start that long after a click, so the finished file waits behind a Download button
   if (!downloads && !window.claude) downloads = {
-    save: async ({ filename, data }) => {
-      const url = URL.createObjectURL(data), a = document.createElement('a');
-      a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      return { status: 'saved' };
-    }
+    save: ({ filename, data }) => new Promise((resolve, reject) => {
+      document.querySelector('.ready')?.remove();
+      const url = URL.createObjectURL(data), mb = (data.size / 1048576).toFixed(1);
+      const box = document.createElement('div'); box.className = 'ready'; box.setAttribute('role', 'dialog');
+      box.innerHTML = `<span><b></b><small>${mb} MB · ready</small></span><a class="dl" download>Download</a><button class="x" aria-label="Close">×</button>`;
+      box.querySelector('b').textContent = filename;
+      const a = box.querySelector('.dl'); a.href = url; a.download = filename;
+      const done = () => { box.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); };
+      a.onclick = () => { setTimeout(done, 300); resolve({ status: 'saved' }); };
+      box.querySelector('.x').onclick = () => { done(); reject({ code: 'declined' }); };
+      document.body.appendChild(box);
+      $('#toast').classList.remove('on');
+      a.focus();
+    })
   };
   document.body.classList.toggle('no-dl', !downloads);
 })();
