@@ -275,7 +275,7 @@ body.no-dl #expwrap,body.no-dl .tools [data-a=png]{display:none}
     <div class="exp" id="expwrap">
       <button id="export" aria-expanded="false" aria-controls="expmenu">Export</button>
       <div class="menu" id="expmenu" hidden>
-        <button class="opt" data-x="png">Still image (PNG)<small>Everything in the current view, as one picture.</small></button>
+        <button class="opt" data-x="png">Still image (PNG)<small>In Book view, the page you are on. Otherwise a sheet of every spread.</small></button>
         <button class="opt" data-x="gif">Animated issue (GIF)<small>Flips through every spread, about 1.5 seconds each.</small></button>
       </div>
     </div>
@@ -315,6 +315,7 @@ const TYPES = {
   typewriter: { display: '"Courier Prime","Courier New",monospace', text: '"Courier Prime","Courier New",monospace', cap: '"Courier Prime","Courier New",monospace', w: 700, st: 'normal', tr: '-.04em', dc: 'none', lh: .95, cc: 'none', ct: '0em', cs: '.86cqw' },
 };
 function applyType(key) {
+  if (typeof fontCSS !== 'undefined') fontCSS = null;
   const t = TYPES[key] || TYPES.grotesk, s = document.documentElement.style;
   s.setProperty('--f-display', t.display); s.setProperty('--f-text', t.text); s.setProperty('--f-cap', t.cap);
   s.setProperty('--d-weight', t.w); s.setProperty('--d-style', t.st); s.setProperty('--d-track', t.tr);
@@ -691,14 +692,59 @@ async function loadDemo() {
 
 /* ---------- export ---------- */
 const exportFilter = n => !(n.classList && (n.classList.contains('tools') || n.classList.contains('booknav') || n.classList.contains('variants') || n.classList.contains('pagesel') || n.classList.contains('swatches')));
+/* every browser has a canvas ceiling (Safari's is about 16.7 million pixels), so renders stay under it */
+const MAX_PX = 15e6, isSafari = /^((?!chrome|chromium|android|crios|fxios).)*safari/i.test(navigator.userAgent);
+const fitRatio = (el, want) => Math.max(.25, Math.min(want, Math.sqrt(MAX_PX / Math.max(1, el.offsetWidth * el.offsetHeight))));
+let fontCSS = null;
+async function snap(el, ratio) {
+  if (fontCSS === null) { try { fontCSS = await htmlToImage.getFontEmbedCSS(document.body); } catch { fontCSS = ''; } }
+  const opts = { pixelRatio: ratio, filter: exportFilter, fontEmbedCSS: fontCSS, backgroundColor: getComputedStyle(el).backgroundColor };
+  if (isSafari) await htmlToImage.toCanvas(el, opts);           // Safari leaves images out of the first render
+  return htmlToImage.toCanvas(el, opts);
+}
+const canvasBlob = cv => new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('empty canvas')), 'image/png'));
+const exportEls = () => [...document.querySelectorAll('#table .lot > .spread, #table .lot > .coverbook')];
+
+/* the whole issue as one contact sheet: cover and spreads in a grid */
+async function sheetCanvas() {
+  const els = exportEls(), cols = els.length > 6 ? 3 : 2, W = 3000, pad = 120, gap = 70, capH = 64;
+  const cw = Math.floor((W - pad * 2 - gap * (cols - 1)) / cols), ch = Math.round(cw / 1.5);
+  const rows = Math.ceil(els.length / cols), head = 260, H = head + rows * (ch + capH + gap) + pad;
+  const k = Math.min(1, Math.sqrt(MAX_PX / (W * H)));               // shrink the whole sheet if it would pass the ceiling
+  const cv = document.createElement('canvas'); cv.width = Math.round(W * k); cv.height = Math.round(H * k);
+  const ctx = cv.getContext('2d'); ctx.scale(k, k);
+  ctx.fillStyle = palette.ground; ctx.fillRect(0, 0, W, H);
+  const font = getComputedStyle(document.body).fontFamily;
+  ctx.fillStyle = palette.ink; ctx.textBaseline = 'alphabetic';
+  ctx.font = `700 96px ${font}`; ctx.fillText('Film Roll Editor', pad, 175);
+  ctx.font = `500 30px ${font}`; ctx.globalAlpha = .5; ctx.textAlign = 'right';
+  ctx.fillText(`Issue of ${spreads.length} spreads · ${images.length} images`, W - pad, 175); ctx.textAlign = 'left'; ctx.globalAlpha = 1;
+  for (let i = 0; i < els.length; i++) {
+    toast(`Rendering page ${i + 1} of ${els.length}…`);
+    const el = els[i], cover = el.classList.contains('coverbook');
+    const c = i % cols, r = Math.floor(i / cols), x0 = pad + c * (cw + gap), y0 = head + r * (ch + capH + gap);
+    const dh = ch, dw = cover ? Math.round(ch * .75) : cw, x = cover ? x0 + Math.round((cw - dw) / 2) : x0;
+    const shot = await snap(el, Math.min(2, dw * k * 1.4 / el.offsetWidth));
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 22; ctx.fillStyle = '#fff'; ctx.fillRect(x, y0, dw, dh); ctx.restore();
+    ctx.drawImage(shot, x, y0, dw, dh);
+    ctx.fillStyle = palette.ink; ctx.font = `500 26px ${font}`;
+    ctx.fillText(cover ? 'Cover' : pad2(i), x0, y0 + dh + 46);
+    await new Promise(r => setTimeout(r, 0));
+  }
+  return cv;
+}
+const pad2 = n => String(n).padStart(2, '0');
+
 async function saveNode(node, name) {
   if (!downloads) { toast('Saving files is not available in this view'); return; }
   if (!window.htmlToImage) { toast('The image renderer did not load. Reload the page and try again.'); return; }
   toast('Rendering…');
   document.activeElement?.blur();
   let blob;
-  try { blob = await htmlToImage.toBlob(node, { pixelRatio: 2.5, backgroundColor: palette.ground, filter: exportFilter }); }
-  catch (e) { console.error(e); toast('Could not render the image. Try saving a single spread.'); return; }
+  try {
+    const cv = node ? await snap(node, fitRatio(node, 2.5)) : await sheetCanvas();
+    blob = await canvasBlob(cv);
+  } catch (e) { console.error(e); toast('Could not render the image. Try the Book view to save one spread.'); return; }
   try { await downloads.save({ filename: name, data: blob }); toast('Saved ' + name); }
   catch (e) {
     const c = e && e.code;
@@ -780,7 +826,7 @@ async function exportGIF() {
   document.activeElement?.blur();
   try {
     if (view === 'book') { view = 'catalogue'; document.querySelectorAll('#views button').forEach(x => x.classList.toggle('on', x.dataset.v === 'catalogue')); render(); await new Promise(r => setTimeout(r, 900)); }
-    const els = [...document.querySelectorAll('#table .lot > .spread, #table .lot > .coverbook')];
+    const els = exportEls();
     const W = 960, H = 720, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const ctx = cv.getContext('2d', { willReadFrequently: true }), frames = [];
     const font = getComputedStyle(document.body).fontFamily;
@@ -789,7 +835,7 @@ async function exportGIF() {
       const el = els[i], isCover = el.classList.contains('coverbook');
       const dh = isCover ? Math.round(H * .78) : Math.round(W * .86 / 1.5), dw = isCover ? Math.round(dh * .75) : Math.round(W * .86);
       const x = Math.round((W - dw) / 2), y = Math.round((H - dh) / 2 - 14);
-      const shot = await htmlToImage.toCanvas(el, { pixelRatio: dw / el.offsetWidth, filter: exportFilter });
+      const shot = await snap(el, dw / el.offsetWidth * 1.25);
       ctx.fillStyle = palette.ground; ctx.fillRect(0, 0, W, H);
       ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.32)'; ctx.shadowBlur = 34; ctx.shadowOffsetY = 20; ctx.fillStyle = '#fff'; ctx.fillRect(x, y, dw, dh); ctx.restore();
       ctx.drawImage(shot, x, y, dw, dh);
@@ -825,7 +871,7 @@ expMenu.onclick = e => {
   closeExp();
   if (o.dataset.x === 'gif') return exportGIF();
   if (view === 'book') saveNode($('.lot > .spread, .lot > .coverbook'), bookIdx === 0 ? 'cover.png' : `spread-${pad(bookIdx)}.png`);
-  else saveNode($('#table'), `film-roll-editor-${view}.png`);
+  else saveNode(null, `film-roll-editor-${view}.png`);
 };
 $('#views').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
