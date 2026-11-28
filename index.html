@@ -651,16 +651,33 @@ function render() {
 function addImage(blob, w, h) {
   images.push({ id: nextId++, url: URL.createObjectURL(blob), w, h, landscape: w / h > 1.2, pos: { x: 50, y: 50 } });
 }
+/* phone photos are huge; keep a 2400px working copy (upright, sharp enough for any spread)
+   so the page stays fast and exports have small images to embed */
+const WORK_PX = 2400;
+async function workingCopy(file) {
+  try {
+    const bm = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const k = Math.min(1, WORK_PX / Math.max(bm.width, bm.height));
+    if (k === 1 && file.size < 3e6) { const r = { blob: file, w: bm.width, h: bm.height }; bm.close(); return r; }
+    const cv = document.createElement('canvas'); cv.width = Math.round(bm.width * k); cv.height = Math.round(bm.height * k);
+    cv.getContext('2d').drawImage(bm, 0, 0, cv.width, cv.height); bm.close();
+    const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .9));
+    return blob ? { blob, w: cv.width, h: cv.height } : null;
+  } catch {
+    return new Promise(res => {                                  // older browsers: use the file as it is
+      const im = new Image(), url = URL.createObjectURL(file);
+      im.onload = () => { res({ blob: file, w: im.naturalWidth, h: im.naturalHeight }); URL.revokeObjectURL(url); };
+      im.onerror = () => { res(null); URL.revokeObjectURL(url); };
+      im.src = url;
+    });
+  }
+}
 async function addFiles(files) {
   const list = [...files].filter(f => f.type.startsWith('image/'));
   if (!list.length) return;
   if (usingSamples) { images = []; usingSamples = false; }
-  await Promise.all(list.map(f => new Promise(res => {
-    const im = new Image(), url = URL.createObjectURL(f);
-    im.onload = () => { addImage(f, im.naturalWidth, im.naturalHeight); URL.revokeObjectURL(url); res(); };
-    im.onerror = () => res();
-    im.src = url;
-  })));
+  toast(`Adding ${list.length} image${list.length > 1 ? 's' : ''}…`);
+  for (const f of list) { const r = await workingCopy(f); if (r) addImage(r.blob, r.w, r.h); }
   build();
   toast(`${list.length} image${list.length > 1 ? 's' : ''} added`);
 }
@@ -704,8 +721,9 @@ const fitRatio = (el, want) => Math.max(.25, Math.min(want, Math.sqrt(MAX_PX / M
 let fontCSS = null;
 async function snap(el, ratio) {
   if (fontCSS === null) { try { fontCSS = await htmlToImage.getFontEmbedCSS(document.body); } catch { fontCSS = ''; } }
-  const opts = { pixelRatio: ratio, filter: exportFilter, fontEmbedCSS: fontCSS, backgroundColor: getComputedStyle(el).backgroundColor };
-  if (isSafari) await htmlToImage.toCanvas(el, opts);           // Safari leaves images out of the first render
+  const opts = { pixelRatio: ratio, filter: exportFilter, fontEmbedCSS: fontCSS, backgroundColor: getComputedStyle(el).backgroundColor,
+    style: { margin: '0', transform: 'none', animation: 'none', translate: 'none' } };   // centring margins would shift the snapshot
+  if (isSafari) for (let n = 0; n < 2; n++) { await htmlToImage.toCanvas(el, opts); await new Promise(r => setTimeout(r, 120)); }  // Safari decodes images late
   return htmlToImage.toCanvas(el, opts);
 }
 const canvasBlob = cv => new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('empty canvas')), 'image/png'));
